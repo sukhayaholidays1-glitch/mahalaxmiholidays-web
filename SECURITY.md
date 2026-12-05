@@ -1,0 +1,2 @@
+# Security
+Report suspected vulnerabilities privately to mahalaxmiholidayssurat@gmail.com. Do not include customer data or credentials. Never commit payment salts, API keys or customer records. Use MFA on GitHub, Cloudflare and email; review account access and deployment history. Verify response headers after deployment. CSP is report-only pending compatibility testing; no report collector is configured.
