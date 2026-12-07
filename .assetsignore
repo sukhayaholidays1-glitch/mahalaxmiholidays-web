@@ -8,3 +8,5 @@
 /.assetsignore
 /*.md
 /index (1).html
+/*.sql
+/worker.js
