@@ -1,0 +1,36 @@
+// Deploy in a NEW Apps Script project, not the Forex upload project.
+// Set private script properties SHEET_ID and TURNSTILE_SECRET before deployment.
+// Deploy as owner, accessible to website visitors. Configure free Turnstile first.
+function doPost(e) {
+  const out = x => ContentService.createTextOutput(JSON.stringify(x)).setMimeType(ContentService.MimeType.JSON);
+  try {
+    const p = JSON.parse(e.postData.contents);
+    const props = PropertiesService.getScriptProperties();
+    const secret = props.getProperty('TURNSTILE_SECRET');
+    const sheetId = props.getProperty('SHEET_ID');
+    if (!secret || !sheetId) return out({ok:false,error:'Not configured'});
+    const allowed = ['visa','airport','insurance','activities','hotel','flight','holiday','forex','car'];
+    if (!allowed.includes(p.service) || !p.fields || typeof p.fields !== 'object' || !p.token || p.consent !== true) return out({ok:false,error:'Invalid request'});
+    const entries = Object.entries(p.fields);
+    if (entries.length > 35 || entries.some(([k,v])=>k.length>80 || typeof v!=='string' || v.length>1000)) return out({ok:false,error:'Invalid fields'});
+    const email = String(p.fields.Email || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !String(p.fields['Full name']||'').trim() || !String(p.fields.Phone||'').trim()) return out({ok:false,error:'Missing contact details'});
+    const verify = JSON.parse(UrlFetchApp.fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{method:'post',payload:{secret:secret,response:p.token}}).getContentText());
+    if (!verify.success || !['mahalaxmiholidays.com','www.mahalaxmiholidays.com'].includes(verify.hostname)) return out({ok:false,error:'Verification failed'});
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(5000)) return out({ok:false,error:'Please retry'});
+    try {
+      if (MailApp.getRemainingDailyQuota()<1) return out({ok:false,error:'Daily email limit reached'});
+      const id='MLH-'+Utilities.getUuid().slice(0,12).toUpperCase();
+      const body=entries.map(([k,v])=>k+': '+v).join('\n');
+      const sheet=SpreadsheetApp.openById(sheetId).getSheetByName('Enquiries');
+      if (!sheet) return out({ok:false,error:'Not configured'});
+      const safe=v=>"'"+String(v);
+      sheet.appendRow([new Date(),id,safe(p.service),safe(email),safe(body),'Pending email']);
+      const row=sheet.getLastRow();
+      try { MailApp.sendEmail({to:'mahalaxmiholidayssurat@gmail.com',subject:'Website enquiry '+id,body:body,replyTo:email}); sheet.getRange(row,6).setValue('Email sent'); }
+      catch(err){return out({ok:true,reference:id,emailSent:false});}
+      return out({ok:true,reference:id,emailSent:true});
+    } finally {lock.releaseLock();}
+  } catch(err){return out({ok:false,error:'Unable to process enquiry'});}
+}
