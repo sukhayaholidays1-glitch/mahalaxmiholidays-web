@@ -1,0 +1,10 @@
+/admin/
+/functions/
+/setup/
+/.git/
+/.github/
+/node_modules/
+/wrangler.jsonc
+/.assetsignore
+/*.md
+/index (1).html
