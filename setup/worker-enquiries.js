@@ -53,6 +53,16 @@ export function bridgeReady(env) {
     && (env.OPERATIONS_SHARED_SECRET || '').length >= 32;
 }
 
+function useCloudflareEmail(env) {
+  return env.ENQUIRY_DELIVERY === 'cloudflare' || !bridgeReady(env);
+}
+
+export function enquiryDeliveryReady(env) {
+  return useCloudflareEmail(env)
+    ? typeof env.ENQUIRY_EMAIL?.send === 'function'
+    : bridgeReady(env);
+}
+
 export class OperationsUnavailable extends Error {
   constructor(stage) {
     super('Operations service is temporarily unavailable');
@@ -118,7 +128,7 @@ export async function checkCaptcha(request, env, token, action) {
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export async function submitEnquiry(request, env) {
-  if (!bridgeReady(env) || !env.TURNSTILE_SECRET || !env.TURNSTILE_SITE_KEY) {
+  if (!enquiryDeliveryReady(env) || !env.TURNSTILE_SECRET || !env.TURNSTILE_SITE_KEY) {
     return json(503, {error: 'Online enquiries are temporarily unavailable.'});
   }
   const data = await readJson(request);
@@ -136,7 +146,7 @@ export async function submitEnquiry(request, env) {
   const email = fields.Email;
   const phone = fields.Phone;
   if (!name || name.length > 100 || !email || email.length > 254
-      || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !phone
+      || !/^[\w.!#$%&'*+/=?^`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(email) || !phone
       || !/^\+?[0-9 ().-]{7,24}$/.test(phone) || phone.replace(/\D/g, '').length < 7) {
     return json(400, {error: 'Enter a valid name, email and phone number.'});
   }
@@ -152,6 +162,27 @@ export async function submitEnquiry(request, env) {
   }
   if (!await checkCaptcha(request, env, data.token, 'enquiry')) {
     return json(400, {error: 'Complete the security check again.'});
+  }
+  if (useCloudflareEmail(env)) {
+    const reference = 'MLH-' + data.id.replaceAll('-', '').toUpperCase();
+    try {
+      await env.ENQUIRY_EMAIL.send({
+        from: 'website@enquiries.mahalaxmiholidays.com',
+        to: 'mahalaxmiholidayssurat@gmail.com',
+        replyTo: email,
+        subject: 'Website enquiry (' + data.service + ') ' + reference,
+        text: [
+          'Reference: ' + reference,
+          'Service: ' + data.service,
+          '',
+          ...Object.entries(fields).filter(([, value]) => value).map(([label, value]) =>
+            label.replace(/[\r\n]/g, ' ') + ': ' + value)
+        ].join('\n')
+      });
+    } catch (_) {
+      throw new OperationsUnavailable('email-send');
+    }
+    return json(200, {reference, emailSent: true});
   }
   const result = await callOperations(env, {operation: 'enquiry', id: data.id,
     service: data.service, fields});

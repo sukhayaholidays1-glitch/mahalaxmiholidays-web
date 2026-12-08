@@ -74,6 +74,32 @@ test('website integrations validate requests and fail closed', async () => {
     const submitted = await post('/api/enquiries', contact);
     assert.equal(submitted.status, 200);
     assert.deepEqual(await submitted.json(), {reference, emailSent: false});
+    // A verified-destination binding can deliver without access to Google data.
+    const sentMessages = [];
+    const directEmailEnv = {
+      TURNSTILE_SITE_KEY: env.TURNSTILE_SITE_KEY, TURNSTILE_SECRET: env.TURNSTILE_SECRET,
+      FOREX_UPLOAD_ENABLED: 'true',
+      ENQUIRY_EMAIL: {send: message => sentMessages.push(message)}
+    };
+    const directConfig = await worker.fetch(new Request(origin + '/api/forms/config'), directEmailEnv);
+    assert.deepEqual(await directConfig.json(), {siteKey: env.TURNSTILE_SITE_KEY, upload: false});
+    assert.equal((await post('/api/enquiries', contact, 'https://another.example', {}, directEmailEnv)).status, 403);
+    assert.equal((await post('/api/enquiries', {...contact, token: 'rejected'}, origin, {}, directEmailEnv)).status, 400);
+    const badEmailContact = {...contact, fields: {...contact.fields, Email: 'other@example.com,qa@example.com'}};
+    assert.equal((await post('/api/enquiries', badEmailContact, origin, {}, directEmailEnv)).status, 400);
+    assert.equal(sentMessages.length, 0);
+    const direct = await post('/api/enquiries', contact, origin, {}, directEmailEnv);
+    assert.equal(direct.status, 200);
+    assert.deepEqual(await direct.json(), {reference, emailSent: true});
+    assert.equal(sentMessages.length, 1);
+    const [message] = sentMessages;
+    assert.equal(message.to, 'mahalaxmiholidayssurat@gmail.com');
+    assert.equal(message.from, 'website@enquiries.mahalaxmiholidays.com');
+    assert.equal(message.replyTo, contact.fields.Email);
+    assert.match(message.text, /Subject: Synthetic enquiry\nMessage: Local verification/);
+    const unavailableEmailEnv = {...directEmailEnv, ENQUIRY_EMAIL: {send() { throw new Error('Unavailable'); }}};
+    assert.equal((await post('/api/enquiries', contact, origin, {}, unavailableEmailEnv)).status, 503);
+
     const uploadHeaders = {'Content-Type': 'application/pdf',
       'X-Upload-Invitation': 'a'.repeat(64), 'X-Turnstile-Token': 'forex_upload'};
     assert.equal((await post('/api/forex/upload', 'ordinary text', origin, uploadHeaders)).status, 415);

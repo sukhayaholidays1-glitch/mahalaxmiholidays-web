@@ -3,9 +3,12 @@ import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
+const mailOnly = process.env.ENQUIRY_DELIVERY === 'cloudflare';
 const validators = {
-  OPERATIONS_SCRIPT_URL: /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/,
-  OPERATIONS_SHARED_SECRET: /^[a-f0-9]{64}$/,
+  ...(mailOnly ? {} : {
+    OPERATIONS_SCRIPT_URL: /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/,
+    OPERATIONS_SHARED_SECRET: /^[a-f0-9]{64}$/
+  }),
   TURNSTILE_SITE_KEY: /^[\w-]{12,128}$/,
   TURNSTILE_SECRET: /^[\w-]{12,128}$/
 };
@@ -26,8 +29,9 @@ if (missing.length) {
   const secretsFile = join(directory, 'secrets.json');
   try {
     writeFileSync(secretsFile, JSON.stringify(variables), {mode: 0o600, flag: 'wx'});
+    const mode = mailOnly ? ['--var', 'ENQUIRY_DELIVERY:cloudflare'] : [];
     const result = spawnSync('npx', ['wrangler', 'deploy', '--name', 'mahalaxmiholidays-web',
-      '--keep-vars', '--secrets-file', secretsFile], {env: environment, stdio: 'inherit'});
+      '--keep-vars', '--secrets-file', secretsFile, ...mode], {env: environment, stdio: 'inherit'});
     if (result.error) console.error('Unable to start Wrangler.');
     process.exitCode = result.status ?? 1;
   } finally {

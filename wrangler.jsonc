@@ -11,5 +11,11 @@
       "/admin/*"
     ]
   },
+  "send_email": [
+    {
+      "name": "ENQUIRY_EMAIL",
+      "destination_address": "mahalaxmiholidayssurat@gmail.com"
+    }
+  ],
   "previews": {}
 }

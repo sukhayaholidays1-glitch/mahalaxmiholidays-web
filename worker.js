@@ -1,4 +1,4 @@
-import {bridgeReady, json, OperationsUnavailable, sameSite, submitEnquiry, uploadDocument} from './setup/worker-enquiries.js';
+import {bridgeReady, enquiryDeliveryReady, json, OperationsUnavailable, sameSite, submitEnquiry, uploadDocument} from './setup/worker-enquiries.js';
 
 import {startPayment, receivePayment} from './setup/worker-payu.js';
 
@@ -10,9 +10,11 @@ export default {
 
     try {
       if (pathname === '/api/forms/config' && request.method === 'GET') {
-        const siteKey = bridgeReady(env) && env.TURNSTILE_SECRET ? env.TURNSTILE_SITE_KEY : '';
+        const uploadsAvailable = bridgeReady(env) && env.FOREX_UPLOAD_ENABLED === 'true';
+        const siteKey = (enquiryDeliveryReady(env) || uploadsAvailable) && env.TURNSTILE_SECRET
+          ? env.TURNSTILE_SITE_KEY : '';
         return json(200, {siteKey: siteKey || null, upload: Boolean(siteKey)
-          && env.FOREX_UPLOAD_ENABLED === 'true'});
+          && uploadsAvailable});
       }
       if (pathname === '/api/enquiries' || pathname === '/api/forex/upload') {
         if (request.method !== 'POST') return json(405, {error: 'Use POST'});
