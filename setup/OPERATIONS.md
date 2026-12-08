@@ -27,3 +27,11 @@ The production homepage keeps the existing merchant payment link for existing bo
 ## Other providers
 
 The public affiliate widgets and WhatsApp links are separate from provider APIs. For live fares or room inventory, obtain approved search credentials from a provider with an agreed free allowance before implementing or testing a production adapter. WhatsApp Cloud API requires Meta business account access, an approved number and a server-side token. Confirm pricing and enable only use cases within the free allowance.
+
+## Atomic production deployment
+
+The existing production Worker initially serves static assets. It cannot accept runtime variables in the dashboard until it has Worker code. Set the four live values in the Production Builds environment settings and mark the signing key and Turnstile secret as encrypted build secrets. Use the distinct live Apps Script deployment and the Turnstile widget for the live hostname.
+
+Set the production Deploy command to `node setup/deploy-live.mjs` for this release. The command checks the required values before uploading and uses Wrangler's `--secrets-file` option to add them to the same Worker deployment as the code. Its temporary file stays outside the public assets directory. The command loads no payment credentials and does not switch on the Forex document endpoint. Enable and test these separately after the enquiries release is healthy.
+
+Check the build and domain, submit a synthetic enquiry using the live form, and verify the reference, private spreadsheet row and email. If the enquiry check fails, roll back to the last healthy production Worker version in Cloudflare.
