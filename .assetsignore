@@ -11,3 +11,4 @@
 /*.sql
 /worker.js
 /tests/
+/.wrangler/
