@@ -53,22 +53,51 @@ export function bridgeReady(env) {
     && (env.OPERATIONS_SHARED_SECRET || '').length >= 32;
 }
 
+export class OperationsUnavailable extends Error {
+  constructor(stage) {
+    super('Operations service is temporarily unavailable');
+    this.stage = stage;
+  }
+}
+
 export async function callOperations(env, data) {
   const payload = JSON.stringify(data);
   const timestamp = Math.floor(Date.now() / 1000);
   const signature = await hmac(env.OPERATIONS_SHARED_SECRET, timestamp + '.' + payload);
-  const signal = AbortSignal.timeout(20_000);
-  let response = await fetch(env.OPERATIONS_SCRIPT_URL, {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({timestamp, payload, signature}), redirect: 'manual', signal
-  });
-  if ([302, 303].includes(response.status)) {
-    const redirect = new URL(response.headers.get('Location'));
-    if (redirect.origin !== 'https://script.googleusercontent.com') throw new Error('Unexpected redirect');
-    response = await fetch(redirect, {redirect: 'error', signal});
+  let response;
+  try {
+    response = await fetch(env.OPERATIONS_SCRIPT_URL, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({timestamp, payload, signature}), redirect: 'manual',
+      signal: AbortSignal.timeout(22_000)
+    });
+  } catch (_) {
+    throw new OperationsUnavailable('request');
   }
-  if (!response.ok) throw new Error('Operations unavailable');
-  return response.json();
+  let current = env.OPERATIONS_SCRIPT_URL;
+  for (let hop = 0; hop < 3 && [301, 302, 303, 307, 308].includes(response.status); hop++) {
+    // Apps Script ContentService returns its response at a short-lived Google URL.
+    // Fetch it separately without forwarding the signed request or customer data.
+    const location = response.headers.get('Location');
+    if (!location) throw new OperationsUnavailable('missing-location');
+    const redirect = new URL(location, current);
+    if (redirect.origin !== 'https://script.googleusercontent.com'
+        || redirect.username || redirect.password || !redirect.pathname.startsWith('/macros/')) {
+      throw new OperationsUnavailable('redirect-destination');
+    }
+    current = redirect.href;
+    try {
+      response = await fetch(current, {method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(14_000)});
+    } catch (_) {
+      throw new OperationsUnavailable('receipt-request');
+    }
+  }
+  if (!response.ok) throw new OperationsUnavailable('receipt-http-' + response.status);
+  try {
+    return await response.json();
+  } catch (_) {
+    throw new OperationsUnavailable('receipt-format');
+  }
 }
 
 export async function checkCaptcha(request, env, token, action) {

@@ -1,4 +1,4 @@
-import {bridgeReady, json, sameSite, submitEnquiry, uploadDocument} from './setup/worker-enquiries.js';
+import {bridgeReady, json, OperationsUnavailable, sameSite, submitEnquiry, uploadDocument} from './setup/worker-enquiries.js';
 
 import {startPayment, receivePayment} from './setup/worker-payu.js';
 
@@ -30,6 +30,13 @@ export default {
       }
       return json(404, {error: 'Not available'});
     } catch (error) {
+      if (error instanceof OperationsUnavailable) {
+        const response = json(503, {error: 'Your submission could not be confirmed. Please retry.'});
+        if (env.OPERATIONS_DIAGNOSTICS === 'preview') {
+          response.headers.set('X-Enquiry-Diagnostic', error.stage);
+        }
+        return response;
+      }
       if (error instanceof RangeError) return json(413, {error: 'The submission is too large.'});
       if (error instanceof SyntaxError) return json(400, {error: 'Invalid submission.'});
       return json(503, {error: 'The service is temporarily unavailable. Please retry.'});
