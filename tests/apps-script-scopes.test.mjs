@@ -14,35 +14,41 @@ test('Apps Script uses file-specific authorization plus outbound email', () => {
   ]);
 });
 
-test('a signed enquiry writes once, with literal input, to an owner-only operations sheet', () => {
+test('private enquiry and payment writes remain idempotent', () => {
   const owner = 'owner@example.com';
   const props = new Map([['ENQUIRY_RECIPIENT', owner]]);
   const files = new Map();
   const rows = new Map();
   const messages = [];
   let shared = false;
+  let paymentWrites = 0;
   function parts(a1) {
-    const [, name, range] = a1.match(/^'([^']+)'!(.+)$/);
-    return [rows.get(name), range];
+    const [, name, firstColumn, firstRow, lastColumn, lastRow] =
+      a1.match(/^'([^']+)'!([A-Z])(\d+)?(?::([A-Z])(\d+)?)?$/);
+    const index = column => column.charCodeAt(0) - 65;
+    return {
+      name, table: rows.get(name), column: index(firstColumn),
+      lastColumn: index(lastColumn || firstColumn), row: Number(firstRow || 1),
+      lastRow: lastColumn ? Number(lastRow || Infinity) : Number(firstRow || 1)
+    };
   }
   const values = {
     get(_, a1) {
-      const [table, range] = parts(a1);
-      if (range === 'B2:B') return {values: table.slice(1).map(row => [row[1]])};
-      if (/^I\d+$/.test(range)) return {values: [[table[Number(range.slice(1)) - 1][8]]]};
-      throw Error('Unexpected fixture read ' + range);
+      const {table, column, lastColumn, row, lastRow} = parts(a1);
+      return {values: table.slice(row - 1, lastRow).map(entry => entry.slice(column, lastColumn + 1))};
     },
-    update({values: [row]}, _, a1, options) {
+    update({values: [entries]}, _, a1, options) {
       assert.equal(options.valueInputOption, 'RAW');
-      const [table, range] = parts(a1);
-      if (range === 'A1') table[0] = row;
-      else table[Number(range.slice(1)) - 1][8] = row[0];
+      const {name, table, column, row} = parts(a1);
+      const existing = table[row - 1] ||= [];
+      for (const [index, value] of entries.entries()) existing[column + index] = value;
+      if (name === 'PayU Invoices' && column === 8) paymentWrites++;
     },
-    append({values: [row]}, _, a1, options) {
+    append({values: [entries]}, _, a1, options) {
       assert.equal(options.valueInputOption, 'RAW');
-      const [table] = parts(a1);
-      table.push(Array.from(row));
-      return {updates: {updatedRange: 'Enquiries!A' + table.length + ':I' + table.length}};
+      const {name, table, lastColumn} = parts(a1);
+      table.push(Array.from(entries));
+      return {updates: {updatedRange: name + '!A' + table.length + ':' + String.fromCharCode(65 + lastColumn) + table.length}};
     }
   };
   const context = {
@@ -105,4 +111,25 @@ test('a signed enquiry writes once, with literal input, to an owner-only operati
   assert.equal(rows.get('Enquiries')[1][3], '=1+2');
   assert.equal(messages.length, 1);
   assert.equal(messages[0].to, owner);
+
+  props.set('PAYU_ENABLED', 'true');
+  props.set('PAYU_MODE', 'test');
+  const makeInvoice = invoice => {
+    const url = context.createPayuInvoice(invoice, 'QA', 'customer@example.com', '9999999999', 15999, 1);
+    const token = new URL(url).hash.slice(1);
+    return context.paymentRecord_({operation: 'payment-order', token, mode: 'test'}).order;
+  };
+  const order = makeInvoice('QA-FIRST');
+  const secondOrder = makeInvoice('QA-SECOND');
+  assert.equal(order.amount, 15999);
+  const payment = {operation: 'payment-verified', mode: 'test', transaction: order.transaction,
+    amount: order.amount, providerReference: '1234567890123'};
+  assert.equal(context.paymentRecord_({...payment, mode: 'live'}).ok, false);
+  assert.equal(context.paymentRecord_({...payment, amount: 1}).ok, false);
+  assert.equal(context.paymentRecord_(payment).ok, true);
+  assert.equal(context.paymentRecord_(payment).ok, true);
+  assert.equal(context.paymentRecord_({...payment, transaction: secondOrder.transaction}).ok, false);
+  assert.equal(paymentWrites, 1);
+  assert.equal(rows.get('PayU Invoices')[1][8], 'Verified');
+  assert.equal(rows.get('PayU Invoices')[2][8], 'Pending');
 });
