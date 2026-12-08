@@ -12,3 +12,7 @@
 /worker.js
 /tests/
 /.wrangler/
+
+/package.json
+/package-lock.json
+/.gitignore
