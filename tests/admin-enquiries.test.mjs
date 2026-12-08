@@ -5,7 +5,7 @@ import test from 'node:test';
 import {exportJWK, generateKeyPair, SignJWT} from 'jose';
 import worker from '../worker.js';
 
-test('only the approved Access identity can read the private CRM UI and API', async t => {
+test('only the approved Access identity can read or update private enquiries', async t => {
   const origin = 'https://staging.example.com';
   const issuer = 'https://fixture-team.cloudflareaccess.com';
   const audience = 'a'.repeat(64);
@@ -35,15 +35,19 @@ test('only the approved Access identity can read the private CRM UI and API', as
     CRM_ACCESS_AUD: audience, CRM_ADMIN_EMAIL: owner,
     ENQUIRY_DB: {prepare(query) {
       reads++;
-      return {bind(limit) {
-        return {all: () => ({results: sql.prepare(query).all(limit)})};
+      return {bind(...params) {
+        return {
+          all: () => ({results: sql.prepare(query).all(...params)}),
+          first: () => sql.prepare(query).get(...params)
+        };
       }};
     }}
   };
-  const request = (path, jwt, overrides = {}, host = origin, method = 'GET') => worker.fetch(
-    new Request(host + path, {method, headers: {
+  const request = (path, jwt, overrides = {}, host = origin, method = 'GET', {headers = {}, body} = {}) => worker.fetch(
+    new Request(host + path, {method, body, headers: {
       'Cf-Access-Authenticated-User-Email': owner,
-      ...(jwt && {'Cf-Access-Jwt-Assertion': jwt})
+      ...(jwt && {'Cf-Access-Jwt-Assertion': jwt}),
+      ...headers
     }}), {...env, ...overrides}
   );
 
@@ -63,7 +67,7 @@ test('only the approved Access identity can read the private CRM UI and API', as
     assert.equal((await request(path, valid, {CRM_ADMIN_ENABLED: undefined})).status, 404);
     assert.equal((await request(path, valid, {CRM_ACCESS_AUD: undefined})).status, 404);
     assert.equal((await request(path, valid, {}, 'https://another.example.com')).status, 404);
-    assert.equal((await request(path, valid, {}, origin, 'POST')).status, 405);
+    assert.equal((await request(path, valid, {}, origin, 'PUT')).status, 405);
   }
   assert.equal(reads, 0);
 
@@ -80,5 +84,62 @@ test('only the approved Access identity can read the private CRM UI and API', as
   assert.equal(enquiries[0].id, 'sample-reference');
   assert.equal(enquiries[0].status, 'new');
   assert.equal('details' in enquiries[0], false);
+
+  assert.match(markup, /action="\/admin" method="post"/);
+  assert.equal(page.headers.get('referrer-policy'), 'same-origin');
   assert.equal(reads, 2);
+
+  const apiPath = '/api/admin/enquiries';
+  const original = {
+    id: 'sample-reference', expectedStatus: 'new', expectedFollowUp: null,
+    status: 'contacted', followUpDate: '2026-12-15'
+  };
+  const patch = (data, jwt = valid, requestOrigin = origin) => request(apiPath, jwt, {}, origin, 'PATCH', {
+    headers: {'Content-Type': 'application/json', Origin: requestOrigin}, body: JSON.stringify(data)
+  });
+  assert.equal((await patch(original, await token('other@example.com'))).status, 403);
+  assert.equal((await patch(original, valid, 'https://another.example.com')).status, 403);
+  assert.equal((await patch({...original, status: 'deleted'})).status, 400);
+  assert.equal((await patch({...original, followUpDate: '2026-02-30'})).status, 400);
+  assert.equal((await patch({...original, id: 'x'.repeat(4100)})).status, 413);
+  assert.equal(reads, 2);
+
+  const update = await patch(original);
+  assert.equal(update.status, 200);
+  assert.equal(update.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual((await update.json()).enquiry, {
+    id: 'sample-reference', status: 'contacted', follow_up_at: '2026-12-15'
+  });
+  assert.equal((await patch({...original, status: 'lost'})).status, 409);
+
+  const following = {
+    ...original, expectedStatus: 'contacted', expectedFollowUp: '2026-12-15',
+    status: 'quoted', followUpDate: ''
+  };
+  const formSubmit = (data, jwt = valid) => request('/admin', jwt, {}, origin, 'POST', {
+    headers: {Origin: origin}, body: new URLSearchParams({
+      ...data, expectedFollowUp: JSON.stringify(data.expectedFollowUp)
+    })
+  });
+  assert.equal((await formSubmit(following, await token('other@example.com'))).status, 403);
+  const saved = await formSubmit(following);
+  assert.equal(saved.status, 303);
+  assert.equal(saved.headers.get('location'), '/admin?update=saved');
+  assert.equal((await formSubmit(following)).headers.get('location'), '/admin?update=stale');
+  assert.match(await (await request('/admin?update=saved', valid)).text(), /Enquiry updated/);
+  assert.match(await (await request('/admin?update=stale', valid)).text(), /This enquiry changed/);
+
+  const row = sql.prepare('SELECT status, follow_up_at, details FROM enquiries WHERE id = ?').get(original.id);
+  assert.equal(row.status, 'quoted');
+  assert.equal(row.follow_up_at, null);
+  assert.equal(row.details, 'private unselected details');
+
+  const legacy = '2026-12-16 12:15:00';
+  sql.prepare('UPDATE enquiries SET follow_up_at = ? WHERE id = ?').run(legacy, original.id);
+  const legacySaved = await formSubmit({
+    ...following, expectedStatus: 'quoted', expectedFollowUp: legacy,
+    status: 'won', followUpDate: '2026-12-16'
+  });
+  assert.equal(legacySaved.headers.get('location'), '/admin?update=saved');
+  assert.equal(sql.prepare('SELECT follow_up_at FROM enquiries WHERE id = ?').get(original.id).follow_up_at, legacy);
 });
