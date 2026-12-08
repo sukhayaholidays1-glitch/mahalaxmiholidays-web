@@ -153,17 +153,19 @@ function saveEnquiry_({id, service, fields}) {
   }
   const row = appendRow_(workbook, 'Enquiries', 'I', [new Date().toISOString(), reference, service,
     fields['Full name'], fields.Email, fields.Phone, JSON.stringify(fields), 'New', 'Pending']);
-  return {ok: true, reference, emailSent: notifyOwner_(workbook, row, reference, service, fields.Email)};
+  return {ok: true, reference, emailSent: notifyOwner_(workbook, row, reference, service, fields.Email, fields)};
 }
 
-function notifyOwner_(workbook, row, reference, service, email) {
+function notifyOwner_(workbook, row, reference, service, email, fields = {}) {
   const recipient = property_('ENQUIRY_RECIPIENT');
   try {
     if (!recipient || MailApp.getRemainingDailyQuota() < 1) return false;
+    const details = service === 'contact' && typeof fields.Subject === 'string' && typeof fields.Message === 'string'
+      ? '\n\nSubject: ' + fields.Subject + '\n\n' + fields.Message : '';
     MailApp.sendEmail({
       to: recipient, replyTo: email,
       subject: 'New Maha Laxmi Holidays enquiry ' + reference,
-      body: 'Service: ' + service + '\nReference: ' + reference
+      body: 'Service: ' + service + '\nReference: ' + reference + details
         + '\nOpen the private Operations sheet to review the request. Use Reply to contact the customer.'
     });
     writeRow_(workbook, 'Enquiries', 'I' + row, ['Sent']);
@@ -177,9 +179,13 @@ function retryPendingEnquiryEmails() {
   locked_(() => {
     const workbook = workbook_();
     let sent = 0;
-    for (const [index, [, reference, service, , email, , , , status]] of rows_(workbook, 'Enquiries', 'A2:I').entries()) {
+    for (const [index, [, reference, service, , email, , details, , status]] of rows_(workbook, 'Enquiries', 'A2:I').entries()) {
       if (status !== 'Pending') continue;
-      if (!notifyOwner_(workbook, index + 2, reference, service, email) || ++sent === 25) break;
+      let fields = {};
+      if (service === 'contact' && typeof details === 'string') {
+        try { fields = JSON.parse(details) || {}; } catch (_) { /* Older rows may omit message details. */ }
+      }
+      if (!notifyOwner_(workbook, index + 2, reference, service, email, fields) || ++sent === 25) break;
     }
   });
 }

@@ -22,6 +22,7 @@ test('private enquiry and payment writes remain idempotent', () => {
   const messages = [];
   let shared = false;
   let paymentWrites = 0;
+  let mailQuota = 10;
   function parts(a1) {
     const [, name, firstColumn, firstRow, lastColumn, lastRow] =
       a1.match(/^'([^']+)'!([A-Z])(\d+)?(?::([A-Z])(\d+)?)?$/);
@@ -83,15 +84,16 @@ test('private enquiry and payment writes remain idempotent', () => {
       },
       Values: values
     }},
-    MailApp: {getRemainingDailyQuota: () => 10, sendEmail: message => messages.push(message)}
+    MailApp: {getRemainingDailyQuota: () => mailQuota, sendEmail: message => messages.push(message)}
   };
 
   runInNewContext(source, context);
   context.provisionScopedStorage();
   assert.equal(props.get('OPERATIONS_SHEET_ID'), 'workbook');
   assert.match(props.get('OPERATIONS_SHARED_SECRET'), /^[a-f0-9]{64}$/);
-  const payload = JSON.stringify({operation: 'enquiry', id: randomUUID(), service: 'contact',
-    fields: {'Full name': '=1+2', Email: 'customer@example.com', Phone: '9999999999'}});
+  let payload = JSON.stringify({operation: 'enquiry', id: randomUUID(), service: 'contact',
+    fields: {'Full name': '=1+2', Email: 'customer@example.com', Phone: '9999999999',
+      Subject: 'Website question', Message: 'Can I change my dates?'}});
   const send = (valid = true, expired = false) => {
     const timestamp = Math.floor(Date.now() / 1000) - (expired ? 130 : 0);
     const signature = valid ? createHmac('sha256', props.get('OPERATIONS_SHARED_SECRET'))
@@ -111,6 +113,21 @@ test('private enquiry and payment writes remain idempotent', () => {
   assert.equal(rows.get('Enquiries')[1][3], '=1+2');
   assert.equal(messages.length, 1);
   assert.equal(messages[0].to, owner);
+  assert.equal(messages[0].replyTo, 'customer@example.com');
+  assert.match(messages[0].body, /Subject: Website question\n\nCan I change my dates\?/);
+
+  mailQuota = 0;
+  const next = JSON.parse(payload);
+  next.id = randomUUID();
+  next.fields.Message = 'Lagged email keeps its message.';
+  payload = JSON.stringify(next);
+  assert.equal(send().emailSent, false);
+  assert.equal(messages.length, 1);
+  mailQuota = 10;
+  context.retryPendingEnquiryEmails();
+  assert.equal(messages.length, 2);
+  assert.match(messages[1].body, /Lagged email keeps its message\./);
+  assert.equal(rows.get('Enquiries')[2][8], 'Sent');
 
   props.set('PAYU_ENABLED', 'true');
   props.set('PAYU_MODE', 'test');
