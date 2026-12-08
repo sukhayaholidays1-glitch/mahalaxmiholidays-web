@@ -1,1 +1,21 @@
-{"name":"mahalaxmiholidays-web","compatibility_date":"2026-12-07","assets":{"directory":"."}}
+{
+  "name": "mahalaxmiholidays-web",
+  "compatibility_date": "2026-12-07",
+  "main": "worker.js",
+  "assets": {
+    "directory": ".",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*",
+      "/admin",
+      "/admin/*"
+    ]
+  },
+  "send_email": [
+    {
+      "name": "ENQUIRY_EMAIL",
+      "destination_address": "mahalaxmiholidayssurat@gmail.com"
+    }
+  ],
+  "previews": {}
+}

@@ -1,0 +1,7 @@
+body { margin: 0; color: #102d43; background: #f4f7fa; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 40rem; margin: 2rem auto; padding: 1.5rem; background: white; border-radius: 12px; }
+a { color: #164d70; }
+label { display: block; margin-block: 1rem .35rem; }
+input[type=file] { max-width: 100%; }
+button { margin-top: 1rem; padding: .65rem 1rem; background: #edbc61; color: #142b39; border: 0; border-radius: 6px; font: inherit; cursor: pointer; }
+button:disabled { cursor: wait; opacity: .65; }

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Invoice Payment | Maha Laxmi Holidays</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/transaction.css">
+  <script src="/pay-online.js" defer></script>
+</head>
+<body>
+  <main>
+    <a href="/">Maha Laxmi Holidays</a>
+    <h1>Invoice payment</h1>
+    <p id="payment-message">Open the individual invoice link sent by our travel team.</p>
+    <button id="load-invoice" type="button" hidden>Review invoice</button>
+    <form id="checkout" method="post" hidden>
+      <p id="amount"></p>
+      <button type="submit">Continue to PayU</button>
+    </form>
+    <p role="status" id="status" aria-live="polite"></p>
+    <p>For assistance, <a href="/service-enquiry.html?service=contact">contact our travel team</a>.</p>
+  </main>
+</body>
+</html>
