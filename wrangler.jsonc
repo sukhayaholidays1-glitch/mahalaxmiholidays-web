@@ -21,8 +21,8 @@
   "d1_databases": [
     {
       "binding": "ENQUIRY_DB",
-      "database_name": "mlh-crm",
-      "database_id": "6f5eb3d4-f391-45c5-9809-ed1ec45b6a78"
+      "database_name": "mlh-website-enquiries",
+      "database_id": "999582e9-9a87-4404-95b0-a475d4c18df1"
     }
   ],
   "env": {
