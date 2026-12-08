@@ -21,7 +21,11 @@ test('Apps Script redirects receive only an unsigned GET for the receipt', async
       }
       return Response.json({ok: true});
     };
-    assert.deepEqual(await callOperations(env, {operation: 'enquiry'}), {ok: true});
+    const enquiry = {operation: 'enquiry', name: 'आकाश — traveller 🧳'};
+    assert.deepEqual(await callOperations(env, enquiry), {ok: true});
+    const signedPayload = JSON.parse(requests[0][1].body).payload;
+    assert.match(signedPayload, /^[\x00-\x7f]+$/);
+    assert.deepEqual(JSON.parse(signedPayload), enquiry);
     assert.equal(requests[0][1].method, 'POST');
     for (const [url, options] of requests.slice(1)) {
       assert.equal(new URL(url).origin, 'https://script.googleusercontent.com');

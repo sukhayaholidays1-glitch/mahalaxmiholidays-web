@@ -61,7 +61,10 @@ export class OperationsUnavailable extends Error {
 }
 
 export async function callOperations(env, data) {
-  const payload = JSON.stringify(data);
+  // Keep the signed text ASCII in transit. JSON still restores Unicode names
+  // and addresses when Apps Script parses the inner payload.
+  const payload = JSON.stringify(data).replace(/[^\u0000-\u007f]/g,
+    character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
   const timestamp = Math.floor(Date.now() / 1000);
   const signature = await hmac(env.OPERATIONS_SHARED_SECRET, timestamp + '.' + payload);
   let response;
