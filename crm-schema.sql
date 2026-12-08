@@ -9,3 +9,9 @@ CREATE INDEX IF NOT EXISTS bookings_enquiry ON bookings(enquiry_id);
 CREATE INDEX IF NOT EXISTS payments_booking ON payments(booking_id);
 -- Never store payment card data, passwords, passports or API secrets here.
 -- No public endpoints until authentication, authorization and audit controls are verified.
+CREATE TABLE IF NOT EXISTS enquiry_notifications (
+  enquiry_id TEXT PRIMARY KEY REFERENCES enquiries(id),
+  state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','sending','sent','failed')),
+  attempt TEXT,
+  attempted_at INTEGER
+);
