@@ -1,3 +1,5 @@
+import {claimWebsiteEnquiry, finishWebsiteNotification} from './worker-enquiry-crm.js';
+
 const services = new Set([
   'contact', 'visa', 'airport', 'insurance', 'activities', 'hotel', 'flight', 'bus',
   'train', 'esim', 'holiday', 'rental', 'training', 'corporate', 'b2b', 'group',
@@ -165,6 +167,16 @@ export async function submitEnquiry(request, env) {
   }
   if (useCloudflareEmail(env)) {
     const reference = 'MLH-' + data.id.replaceAll('-', '').toUpperCase();
+    const db = env.ENQUIRY_DB;
+    let attempt;
+    if (db) {
+      const stored = await claimWebsiteEnquiry(db, reference, data.service, fields);
+      if (stored.conflict) return json(409, {error: 'This reference is already in use. Reload the page and try again.'});
+      if (stored.sent) return json(200, {reference, emailSent: true});
+      if (!stored.attempt) return json(503, {error: 'Your enquiry is being processed. Please try again shortly.'});
+      attempt = stored.attempt;
+    }
+    let emailSent = false;
     try {
       await env.ENQUIRY_EMAIL.send({
         from: 'website@enquiries.mahalaxmiholidays.com',
@@ -179,8 +191,16 @@ export async function submitEnquiry(request, env) {
             label.replace(/[\r\n]/g, ' ') + ': ' + value)
         ].join('\n')
       });
-    } catch (_) {
-      throw new OperationsUnavailable('email-send');
+      emailSent = true;
+    } finally {
+      if (db) {
+        try {
+          await finishWebsiteNotification(db, reference, attempt, emailSent);
+        } catch (_) {
+          // The enquiry is durable and the notification lease permits a later retry.
+        }
+      }
+      if (!emailSent) throw new OperationsUnavailable('email-send');
     }
     return json(200, {reference, emailSent: true});
   }
