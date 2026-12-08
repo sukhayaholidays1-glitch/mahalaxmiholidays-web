@@ -80,7 +80,37 @@
     return result;
   }
 
+  function showReceipt(form, status, reference) {
+    const receipt = document.createElement('section');
+    receipt.setAttribute('aria-label', 'Enquiry confirmation');
+    receipt.tabIndex = -1;
+
+    const number = document.createElement('p');
+    const code = document.createElement('strong');
+    code.textContent = reference;
+    number.append('Enquiry received. Your reference number is ', code, '.');
+
+    const followUp = document.createElement('p');
+    followUp.textContent = 'A member of our team will call you within 2 hours.';
+    receipt.append(number, followUp);
+    form.after(receipt);
+    form.style.setProperty('display', 'none', 'important');
+    form.dataset.enquiryComplete = 'true';
+    status.textContent = '';
+    receipt.focus();
+
+    form.closest('dialog')?.addEventListener('close', () => {
+      receipt.remove();
+      form.style.removeProperty('display');
+      delete form.dataset.enquiryComplete;
+      delete form.enquiryId;
+      delete form.enquiryContent;
+      form.reset();
+    }, {once: true});
+  }
+
   async function submit(form, status, service, values) {
+    if (form.dataset.enquiryComplete) return null;
     const consent = form.querySelector('[data-enquiry-consent]')?.checked === true;
     if (!consent) {
       status.textContent = 'Please agree to be contacted about your enquiry.';
@@ -91,10 +121,12 @@
       form.enquiryContent = content;
       form.enquiryId = crypto.randomUUID();
     }
-    return withSubmission(form, status, 'enquiry', token => fetch('/api/enquiries', {
+    const result = await withSubmission(form, status, 'enquiry', token => fetch('/api/enquiries', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({id: form.enquiryId, service, fields: values, consent, token})
     }));
+    if (result) showReceipt(form, status, result.reference);
+    return result;
   }
 
   window.MLHEnquiry = {fields, submit, withSubmission, settings};
