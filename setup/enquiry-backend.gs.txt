@@ -44,71 +44,129 @@ function locked_(callback) {
   lock.waitLock(10000);
   try {
     const result = callback();
-    SpreadsheetApp.flush();
     return result;
   } finally {
     lock.releaseLock();
   }
 }
 
-function privateResources_() {
-  const file = DriveApp.getFileById(property_('SHEET_ID'));
-  requirePrivateRootItem_(file);
-  return SpreadsheetApp.openById(file.getId());
+const TABLE_HEADERS = {
+  Enquiries: ['Received at', 'Reference', 'Service', 'Full name', 'Email', 'Phone',
+    'Enquiry details', 'Status', 'Email status'],
+  'Forex Invitations': ['Invitation digest', 'Upload reference', 'Enquiry reference', 'Expires at',
+    'Document digest', 'Private Drive file ID'],
+  'PayU Invoices': ['Invoice link digest', 'PayU transaction ID', 'Invoice reference',
+    'Amount (paise)', 'Customer name', 'Email', 'Phone', 'Link expires at',
+    'Verification status', 'PayU reference', 'Verified at', 'PayU environment']
+};
+
+function provisionScopedStorage() {
+  // Select this function in the Apps Script editor and run it once per project.
+  // The project can only access files it creates, using the drive.file scope.
+  return locked_(() => {
+    const props = PropertiesService.getScriptProperties();
+    const owner = property_('ENQUIRY_RECIPIENT');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(owner)) throw new Error('Set the owner email first.');
+    if (!property_('OPERATIONS_SHEET_ID')) {
+      const workbook = Sheets.Spreadsheets.create({
+        properties: {title: 'Maha Laxmi Holidays • Private Operations', timeZone: 'Asia/Kolkata'},
+        sheets: Object.keys(TABLE_HEADERS).map(title => ({properties: {title, gridProperties: {frozenRowCount: 1}}}))
+      });
+      requirePrivate_(workbook.spreadsheetId, 'application/vnd.google-apps.spreadsheet');
+      props.setProperty('OPERATIONS_SHEET_ID', workbook.spreadsheetId);
+    }
+
+    const workbookId = property_('OPERATIONS_SHEET_ID');
+    requirePrivate_(workbookId, 'application/vnd.google-apps.spreadsheet');
+    for (const [name, headers] of Object.entries(TABLE_HEADERS)) {
+      writeRow_(workbookId, name, 'A1', headers);
+    }
+    if (!property_('SCOPED_FOREX_FOLDER_ID')) {
+      const folder = Drive.Files.create({
+        name: 'Maha Laxmi Holidays • Private Forex Documents',
+        mimeType: 'application/vnd.google-apps.folder'
+      });
+      requirePrivate_(folder.id, 'application/vnd.google-apps.folder');
+      props.setProperty('SCOPED_FOREX_FOLDER_ID', folder.id);
+    }
+    if (!property_('OPERATIONS_SHARED_SECRET')) {
+      props.setProperty('OPERATIONS_SHARED_SECRET', hash_(Utilities.getUuid() + Utilities.getUuid() + Utilities.getUuid()));
+    }
+  });
 }
 
-function requirePrivateRootItem_(item) {
-  const parent = item.getParents();
-  const owner = item.getOwner();
-  if (!owner || owner.getEmail() !== Session.getEffectiveUser().getEmail()
-      || item.getSharingAccess() !== DriveApp.Access.PRIVATE
-      || hasOtherAccess_(item, owner)
-      || !parent.hasNext() || parent.next().getId() !== DriveApp.getRootFolder().getId()
-      || parent.hasNext()) throw new Error('Private owner-only root item required');
+function requirePrivate_(id, mime) {
+  const file = Drive.Files.get(id, {fields: 'id,mimeType,ownedByMe,trashed,owners(emailAddress)'});
+  if (!file.ownedByMe || file.trashed || file.mimeType !== mime
+      || file.owners?.length !== 1 || file.owners[0].emailAddress !== property_('ENQUIRY_RECIPIENT')) {
+    throw new Error('Private owner-only storage required.');
+  }
+  const access = Drive.Permissions.list(id, {
+    fields: 'nextPageToken,permissions(type,role,emailAddress,deleted)', pageSize: 100
+  });
+  const permissions = access.permissions || [];
+  if (access.nextPageToken || permissions.length !== 1 || permissions[0].deleted
+      || permissions[0].type !== 'user' || permissions[0].role !== 'owner'
+      || permissions[0].emailAddress !== property_('ENQUIRY_RECIPIENT')) {
+    throw new Error('Private owner-only storage required.');
+  }
 }
 
-function hasOtherAccess_(item, owner) {
-  return item.getEditors().concat(item.getViewers()).some(user => user.getEmail() !== owner.getEmail());
+function workbook_() {
+  const id = property_('OPERATIONS_SHEET_ID');
+  requirePrivate_(id, 'application/vnd.google-apps.spreadsheet');
+  return id;
 }
 
-function findRow_(sheet, column, value) {
-  const end = sheet.getLastRow();
-  if (end < 2) return 0;
-  const cell = sheet.getRange(2, column, end - 1, 1)
-    .createTextFinder(value).matchEntireCell(true).matchCase(true).findNext();
-  return cell ? cell.getRow() : 0;
+function a1_(name, range) {
+  return "'" + name + "'!" + range;
 }
 
-function plain_(value) {
-  // Make user-supplied values literal, including spreadsheet formula prefixes.
-  return "'" + String(value);
+function rows_(id, name, range) {
+  return Sheets.Spreadsheets.Values.get(id, a1_(name, range), {valueRenderOption: 'UNFORMATTED_VALUE'}).values || [];
+}
+
+function findRow_(id, name, column, value) {
+  const index = rows_(id, name, column + '2:' + column).findIndex(row => row[0] === value);
+  return index < 0 ? 0 : index + 2;
+}
+
+function writeRow_(id, name, range, values) {
+  Sheets.Spreadsheets.Values.update({values: [values]}, id, a1_(name, range), {valueInputOption: 'RAW'});
+}
+
+function appendRow_(id, name, columns, values) {
+  const result = Sheets.Spreadsheets.Values.append({values: [values]}, id, a1_(name, 'A:' + columns),
+    {valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS'});
+  const match = /!A(\d+):/.exec(result.updates?.updatedRange || '');
+  if (!match) throw new Error('Unable to identify appended row.');
+  return Number(match[1]);
 }
 
 function saveEnquiry_({id, service, fields}) {
   if (!/^[0-9a-f-]{36}$/i.test(id || '') || typeof service !== 'string' || !fields) return {ok: false};
-  const sheet = privateResources_().getSheetByName('Enquiries');
+  const workbook = workbook_();
   const reference = 'MLH-' + id.replace(/-/g, '').toUpperCase();
-  const previous = findRow_(sheet, 2, reference);
-  if (previous) return {ok: true, reference, emailSent: sheet.getRange(previous, 9).getValue() === 'Sent'};
-  sheet.appendRow([new Date(), reference, plain_(service), plain_(fields['Full name']),
-    plain_(fields.Email), plain_(fields.Phone), plain_(JSON.stringify(fields)), 'New', 'Pending']);
-  const row = sheet.getLastRow();
-  SpreadsheetApp.flush();
-  return {ok: true, reference, emailSent: notifyOwner_(sheet, row)};
+  const previous = findRow_(workbook, 'Enquiries', 'B', reference);
+  if (previous) {
+    return {ok: true, reference, emailSent: rows_(workbook, 'Enquiries', 'I' + previous)[0]?.[0] === 'Sent'};
+  }
+  const row = appendRow_(workbook, 'Enquiries', 'I', [new Date().toISOString(), reference, service,
+    fields['Full name'], fields.Email, fields.Phone, JSON.stringify(fields), 'New', 'Pending']);
+  return {ok: true, reference, emailSent: notifyOwner_(workbook, row, reference, service, fields.Email)};
 }
 
-function notifyOwner_(sheet, row) {
+function notifyOwner_(workbook, row, reference, service, email) {
   const recipient = property_('ENQUIRY_RECIPIENT');
   try {
     if (!recipient || MailApp.getRemainingDailyQuota() < 1) return false;
-    const [, reference, service, , email] = sheet.getRange(row, 1, 1, 9).getDisplayValues()[0];
     MailApp.sendEmail({
       to: recipient, replyTo: email,
       subject: 'New Maha Laxmi Holidays enquiry ' + reference,
       body: 'Service: ' + service + '\nReference: ' + reference
-        + '\nOpen the private Enquiries sheet to review the customer request. Use Reply to contact the customer.'
+        + '\nOpen the private Operations sheet to review the request. Use Reply to contact the customer.'
     });
-    sheet.getRange(row, 9).setValue('Sent');
+    writeRow_(workbook, 'Enquiries', 'I' + row, ['Sent']);
     return true;
   } catch (_) {
     return false;
@@ -117,12 +175,12 @@ function notifyOwner_(sheet, row) {
 
 function retryPendingEnquiryEmails() {
   locked_(() => {
-    const sheet = privateResources_().getSheetByName('Enquiries');
-    const last = sheet.getLastRow();
-    if (last < 2) return;
-    const rows = sheet.getRange(2, 9, last - 1, 1)
-      .createTextFinder('Pending').matchEntireCell(true).findAll();
-    for (const cell of rows.slice(0, 25)) if (!notifyOwner_(sheet, cell.getRow())) break;
+    const workbook = workbook_();
+    let sent = 0;
+    for (const [index, [, reference, service, , email, , , , status]] of rows_(workbook, 'Enquiries', 'A2:I').entries()) {
+      if (status !== 'Pending') continue;
+      if (!notifyOwner_(workbook, index + 2, reference, service, email) || ++sent === 25) break;
+    }
   });
 }
 
@@ -132,15 +190,14 @@ function createForexInvitation(enquiryReference, hours) {
         || hours < 1 || hours > 24 || !/^MLH-[0-9A-F]{32}$/.test(enquiryReference)) {
       throw new Error('A valid Forex enquiry and an expiry from 1 to 24 hours are required.');
     }
-    requirePrivateRootItem_(DriveApp.getFolderById(property_('FOREX_FOLDER_ID')));
-    const workbook = privateResources_();
-    const enquiries = workbook.getSheetByName('Enquiries');
-    const row = findRow_(enquiries, 2, enquiryReference);
-    if (!row || enquiries.getRange(row, 3).getDisplayValue() !== 'forex') throw new Error('Forex enquiry required');
+    requirePrivate_(property_('SCOPED_FOREX_FOLDER_ID'), 'application/vnd.google-apps.folder');
+    const workbook = workbook_();
+    const row = findRow_(workbook, 'Enquiries', 'B', enquiryReference);
+    if (!row || rows_(workbook, 'Enquiries', 'C' + row)[0]?.[0] !== 'forex') throw new Error('Forex enquiry required');
     const token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').toLowerCase();
     const reference = 'FX-' + hash_(token).slice(0, 16).toUpperCase();
-    workbook.getSheetByName('Forex Invitations').appendRow([
-      hash_(token), reference, enquiryReference, new Date(Date.now() + hours * 3600000), '', ''
+    appendRow_(workbook, 'Forex Invitations', 'F', [
+      hash_(token), reference, enquiryReference, new Date(Date.now() + hours * 3600000).toISOString(), '', ''
     ]);
     return 'https://mahalaxmiholidays.com/forex-upload.html#' + token;
   });
@@ -151,42 +208,37 @@ function storeDocument_({invite, mime, data}) {
   const extensions = {'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png'};
   if (!/^[0-9a-f]{64}$/.test(invite || '') || !Object.prototype.hasOwnProperty.call(extensions, mime)
       || typeof data !== 'string' || data.length > 4194304) return {ok: false};
-  const sheet = privateResources_().getSheetByName('Forex Invitations');
-  const row = findRow_(sheet, 1, hash_(invite));
+  const workbook = workbook_();
+  const row = findRow_(workbook, 'Forex Invitations', 'A', hash_(invite));
   if (!row) return {ok: false, invalid: true};
-  const [, reference, , expires, savedHash, fileId] = sheet.getRange(row, 1, 1, 6).getValues()[0];
-  if (!(expires instanceof Date) || expires.getTime() <= Date.now()) return {ok: false, invalid: true};
+  const [, reference, , expiry, savedHash, fileId] =
+    rows_(workbook, 'Forex Invitations', 'A' + row + ':F' + row)[0] || [];
+  if (!/^FX-[A-F0-9]{16}$/.test(reference || '') || !(Date.parse(expiry) > Date.now())) {
+    return {ok: false, invalid: true};
+  }
 
-  const folder = DriveApp.getFolderById(property_('FOREX_FOLDER_ID'));
-  requirePrivateRootItem_(folder);
+  const folderId = property_('SCOPED_FOREX_FOLDER_ID');
+  requirePrivate_(folderId, 'application/vnd.google-apps.folder');
   const bytes = Utilities.base64Decode(data);
   const digest = hash_(bytes);
   if (savedHash && savedHash !== digest) return {ok: false, invalid: true};
   if (fileId) {
-    const file = DriveApp.getFileById(fileId);
-    requirePrivateDocument_(file);
+    requirePrivate_(fileId, mime);
     return {ok: true, reference};
   }
 
-  // Persist the digest before writing. A retry can recover a private file after
-  // an interrupted batch, and the invitation cannot be reused with another file.
-  sheet.getRange(row, 5).setValue(digest);
-  SpreadsheetApp.flush();
+  // Reserve the content digest before writing so later retries cannot upload another file.
+  writeRow_(workbook, 'Forex Invitations', 'E' + row, [digest]);
+  if (!/^[a-zA-Z0-9_-]+$/.test(folderId)) return {ok: false};
   const filename = reference + extensions[mime];
-  const previous = folder.getFilesByName(filename);
-  const file = previous.hasNext() ? previous.next() : folder.createFile(Utilities.newBlob(bytes, mime, filename));
-  requirePrivateDocument_(file);
-  sheet.getRange(row, 6).setValue(file.getId());
+  const query = "'" + folderId + "' in parents and name = '" + filename + "' and trashed = false";
+  const existing = Drive.Files.list({q: query, fields: 'nextPageToken,files(id)', pageSize: 2});
+  if (existing.nextPageToken || (existing.files || []).length > 1) return {ok: false};
+  const file = existing.files?.[0] || Drive.Files.create({name: filename, mimeType: mime, parents: [folderId]},
+    Utilities.newBlob(bytes, mime, filename), {fields: 'id'});
+  requirePrivate_(file.id, mime);
+  writeRow_(workbook, 'Forex Invitations', 'F' + row, [file.id]);
   return {ok: true, reference};
-}
-
-function requirePrivateDocument_(file) {
-  const owner = file.getOwner();
-  if (!owner || owner.getEmail() !== Session.getEffectiveUser().getEmail()
-      || file.getSharingAccess() !== DriveApp.Access.PRIVATE
-      || hasOtherAccess_(file, owner) || file.isTrashed()) {
-    throw new Error('Private owner-only file required');
-  }
 }
 
 function createPayuInvoice(invoice, name, email, phone, amountPaise, hours) {
@@ -197,47 +249,56 @@ function createPayuInvoice(invoice, name, email, phone, amountPaise, hours) {
         || !/^[^\s@|]+@[^\s@|]+\.[^\s@|]+$/.test(email) || !/^\+?[0-9]{7,15}$/.test(phone)
         || !Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise >= 1e12
         || !Number.isInteger(hours) || hours < 1 || hours > 168) throw new Error('Invalid invoice details');
-    const sheet = privateResources_().getSheetByName('PayU Invoices');
-    if (findRow_(sheet, 3, invoice)) throw new Error('Invoice already exists. Reconcile it before taking another payment.');
+    const workbook = workbook_();
+    if (findRow_(workbook, 'PayU Invoices', 'C', invoice)) throw new Error('Invoice already exists. Reconcile it before taking another payment.');
     const token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').toLowerCase();
     const transaction = 'MLH' + hash_(token).slice(0, 20).toUpperCase();
-    sheet.appendRow([hash_(token), transaction, plain_(invoice), amountPaise, plain_(name),
-      plain_(email), plain_(phone), new Date(Date.now() + hours * 3600000), 'Pending', '', '', property_('PAYU_MODE')]);
+    appendRow_(workbook, 'PayU Invoices', 'L', [hash_(token), transaction, invoice, amountPaise, name,
+      email, phone, new Date(Date.now() + hours * 3600000).toISOString(), 'Pending', '', '', property_('PAYU_MODE')]);
     return 'https://mahalaxmiholidays.com/pay-online.html#' + token;
   });
 }
 
 function paymentRecord_({operation, token, transaction, amount, providerReference, mode}) {
   if (property_('PAYU_ENABLED') !== 'true' || mode !== property_('PAYU_MODE')) return {ok: false};
-  const sheet = privateResources_().getSheetByName('PayU Invoices');
+  const workbook = workbook_();
   const byToken = operation === 'payment-order';
   if (byToken ? !/^[a-f0-9]{64}$/.test(token || '') : !/^MLH[A-F0-9]{20}$/.test(transaction || '')) {
     return {ok: false};
   }
-  const row = findRow_(sheet, byToken ? 1 : 2, byToken ? hash_(token) : transaction);
+  const row = findRow_(workbook, 'PayU Invoices', byToken ? 'A' : 'B', byToken ? hash_(token) : transaction);
   if (!row) return {ok: false};
-  const record = sheet.getRange(row, 1, 1, 12);
-  if (record.getCell(1, 12).getDisplayValue() !== mode) return {ok: false};
-  const [, id, invoice, expected, name, email, phone, expiry, status] = record.getValues()[0];
+  const [, id, invoice, expected, name, email, phone, expiry, status, savedReference, , savedMode] =
+    rows_(workbook, 'PayU Invoices', 'A' + row + ':L' + row)[0] || [];
+  if (savedMode !== mode) return {ok: false};
   if (byToken) {
-    if (status !== 'Pending' || !(expiry instanceof Date) || expiry.getTime() <= Date.now()) return {ok: false};
+    if (status !== 'Pending' || !(Date.parse(expiry) > Date.now())) return {ok: false};
     return {ok: true, order: {transaction: id, amount: expected, product: 'Maha Laxmi Holidays invoice ' + invoice,
-      name, email, phone: record.getDisplayValues()[0][6]}};
+      name, email, phone}};
   }
   if (operation === 'payment-expected') return {ok: true, amount: expected};
   if (amount !== expected || !/^\d{1,40}$/.test(providerReference || '')) return {ok: false};
-  if (status === 'Verified') return {ok: record.getDisplayValues()[0][9] === providerReference};
-  if (status !== 'Pending' || findRow_(sheet, 10, providerReference)) return {ok: false};
-  sheet.getRange(row, 9, 1, 3).setValues([['Verified', plain_(providerReference), new Date()]]);
+  if (status === 'Verified') return {ok: savedReference === providerReference};
+  if (status !== 'Pending' || findRow_(workbook, 'PayU Invoices', 'J', providerReference)) return {ok: false};
+  writeRow_(workbook, 'PayU Invoices', 'I' + row + ':K' + row,
+    ['Verified', providerReference, new Date().toISOString()]);
   return {ok: true};
 }
 
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Maha Laxmi Holidays')
+    .addItem('Open private operations sheet', 'showOperationsSheet')
     .addItem('Create Forex upload invitation', 'issueForexInvitation')
     .addItem('Create PayU invoice link', 'issuePayuInvoice')
     .addItem('Retry enquiry notifications', 'retryPendingEnquiryEmails')
     .addToUi();
+}
+
+function showOperationsSheet() {
+  const ui = SpreadsheetApp.getUi();
+  const id = property_('OPERATIONS_SHEET_ID');
+  if (id) ui.alert('Private operations sheet', 'https://docs.google.com/spreadsheets/d/' + id + '/edit', ui.ButtonSet.OK);
+  else ui.alert('Run provisionScopedStorage in Apps Script first.');
 }
 
 function ask_(ui, label) {
