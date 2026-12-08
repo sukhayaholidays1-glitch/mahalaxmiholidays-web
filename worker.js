@@ -1,9 +1,38 @@
+import {bridgeReady, json, sameSite, submitEnquiry, uploadDocument} from './setup/worker-enquiries.js';
+
+import {startPayment, receivePayment} from './setup/worker-payu.js';
+
 export default {
- async fetch(request, env) {
-  const url = new URL(request.url);
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/admin")) {
-   return new Response("Not available", {status:404,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
+  async fetch(request, env) {
+    const {pathname} = new URL(request.url);
+    if (/^\/admin(?:\/|$)/i.test(pathname)) return json(404, {error: 'Not available'});
+    if (!pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+
+    try {
+      if (pathname === '/api/forms/config' && request.method === 'GET') {
+        const siteKey = bridgeReady(env) && env.TURNSTILE_SECRET ? env.TURNSTILE_SITE_KEY : '';
+        return json(200, {siteKey: siteKey || null, upload: Boolean(siteKey)
+          && env.FOREX_UPLOAD_ENABLED === 'true'});
+      }
+      if (pathname === '/api/enquiries' || pathname === '/api/forex/upload') {
+        if (request.method !== 'POST') return json(405, {error: 'Use POST'});
+        if (!sameSite(request)) return json(403, {error: 'Invalid origin'});
+        return await (pathname === '/api/enquiries'
+          ? submitEnquiry(request, env) : uploadDocument(request, env));
+      }
+      if (pathname === '/api/payu/start') {
+        if (request.method !== 'POST' || !sameSite(request)) return json(403, {error: 'Invalid request'});
+        return await startPayment(request, env);
+      }
+      if (pathname === '/api/payu/return' || pathname === '/api/payu/webhook') {
+        if (request.method !== 'POST') return json(405, {error: 'Use POST'});
+        return await receivePayment(request, env, pathname.endsWith('/webhook'));
+      }
+      return json(404, {error: 'Not available'});
+    } catch (error) {
+      if (error instanceof RangeError) return json(413, {error: 'The submission is too large.'});
+      if (error instanceof SyntaxError) return json(400, {error: 'Invalid submission.'});
+      return json(503, {error: 'The service is temporarily unavailable. Please retry.'});
+    }
   }
-  return env.ASSETS.fetch(request);
- }
 };

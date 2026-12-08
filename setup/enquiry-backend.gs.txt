@@ -1,36 +1,282 @@
-// Deploy in a NEW Apps Script project, not the Forex upload project.
-// Set private script properties SHEET_ID and TURNSTILE_SECRET before deployment.
-// Deploy as owner, accessible to website visitors. Configure free Turnstile first.
-function doPost(e) {
-  const out = x => ContentService.createTextOutput(JSON.stringify(x)).setMimeType(ContentService.MimeType.JSON);
+// Deploy as a dedicated Apps Script web app. See setup/OPERATIONS.md.
+function doPost(event) {
+  const output = obj => ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
   try {
-    const p = JSON.parse(e.postData.contents);
-    const props = PropertiesService.getScriptProperties();
-    const secret = props.getProperty('TURNSTILE_SECRET');
-    const sheetId = props.getProperty('SHEET_ID');
-    if (!secret || !sheetId) return out({ok:false,error:'Not configured'});
-    const allowed = ['visa','airport','insurance','activities','hotel','flight','holiday','forex','car'];
-    if (!allowed.includes(p.service) || !p.fields || typeof p.fields !== 'object' || !p.token || p.consent !== true) return out({ok:false,error:'Invalid request'});
-    const entries = Object.entries(p.fields);
-    if (entries.length > 35 || entries.some(([k,v])=>k.length>80 || typeof v!=='string' || v.length>1000)) return out({ok:false,error:'Invalid fields'});
-    const email = String(p.fields.Email || '').trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !String(p.fields['Full name']||'').trim() || !String(p.fields.Phone||'').trim()) return out({ok:false,error:'Missing contact details'});
-    const verify = JSON.parse(UrlFetchApp.fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{method:'post',payload:{secret:secret,response:p.token}}).getContentText());
-    if (!verify.success || !['mahalaxmiholidays.com','www.mahalaxmiholidays.com'].includes(verify.hostname)) return out({ok:false,error:'Verification failed'});
-    const lock = LockService.getScriptLock();
-    if (!lock.tryLock(5000)) return out({ok:false,error:'Please retry'});
-    try {
-      if (MailApp.getRemainingDailyQuota()<1) return out({ok:false,error:'Daily email limit reached'});
-      const id='MLH-'+Utilities.getUuid().slice(0,12).toUpperCase();
-      const body=entries.map(([k,v])=>k+': '+v).join('\n');
-      const sheet=SpreadsheetApp.openById(sheetId).getSheetByName('Enquiries');
-      if (!sheet) return out({ok:false,error:'Not configured'});
-      const safe=v=>"'"+String(v);
-      sheet.appendRow([new Date(),id,safe(p.service),safe(email),safe(body),'Pending email']);
-      const row=sheet.getLastRow();
-      try { MailApp.sendEmail({to:'mahalaxmiholidayssurat@gmail.com',subject:'Website enquiry '+id,body:body,replyTo:email}); sheet.getRange(row,6).setValue('Email sent'); }
-      catch(err){return out({ok:true,reference:id,emailSent:false});}
-      return out({ok:true,reference:id,emailSent:true});
-    } finally {lock.releaseLock();}
-  } catch(err){return out({ok:false,error:'Unable to process enquiry'});}
+    if (!event.postData || event.postData.length > 4300000) return output({ok: false});
+    const {timestamp, payload, signature} = JSON.parse(event.postData.contents);
+    const secret = property_('OPERATIONS_SHARED_SECRET');
+    if (secret.length < 32 || !Number.isInteger(timestamp)
+        || Math.abs(Date.now() / 1000 - timestamp) > 120
+        || typeof payload !== 'string' || !/^[0-9a-f]{64}$/.test(signature || '')) {
+      return output({ok: false});
+    }
+    const expected = hex_(Utilities.computeHmacSha256Signature(timestamp + '.' + payload, secret));
+    let difference = 0;
+    for (let i = 0; i < expected.length; i++) difference |= expected.charCodeAt(i) ^ signature.charCodeAt(i);
+    if (difference) return output({ok: false});
+    const data = JSON.parse(payload);
+    if (data.operation === 'enquiry') return output(locked_(() => saveEnquiry_(data)));
+    if (data.operation === 'upload') return output(locked_(() => storeDocument_(data)));
+    if (['payment-order', 'payment-expected', 'payment-verified'].includes(data.operation)) {
+      return output(locked_(() => paymentRecord_(data)));
+    }
+  } catch (_) {
+    // Return a generic error. Document bytes, secrets and contact details never enter logs.
+  }
+  return output({ok: false});
+}
+
+function property_(key) {
+  return PropertiesService.getScriptProperties().getProperty(key) || '';
+}
+
+function hex_(bytes) {
+  return bytes.map(b => (b & 255).toString(16).padStart(2, '0')).join('');
+}
+
+function hash_(value) {
+  return hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, value));
+}
+
+function locked_(callback) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const result = callback();
+    SpreadsheetApp.flush();
+    return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function privateResources_() {
+  const file = DriveApp.getFileById(property_('SHEET_ID'));
+  requirePrivateRootItem_(file);
+  return SpreadsheetApp.openById(file.getId());
+}
+
+function requirePrivateRootItem_(item) {
+  const parent = item.getParents();
+  const owner = item.getOwner();
+  if (!owner || owner.getEmail() !== Session.getEffectiveUser().getEmail()
+      || item.getSharingAccess() !== DriveApp.Access.PRIVATE
+      || hasOtherAccess_(item, owner)
+      || !parent.hasNext() || parent.next().getId() !== DriveApp.getRootFolder().getId()
+      || parent.hasNext()) throw new Error('Private owner-only root item required');
+}
+
+function hasOtherAccess_(item, owner) {
+  return item.getEditors().concat(item.getViewers()).some(user => user.getEmail() !== owner.getEmail());
+}
+
+function findRow_(sheet, column, value) {
+  const end = sheet.getLastRow();
+  if (end < 2) return 0;
+  const cell = sheet.getRange(2, column, end - 1, 1)
+    .createTextFinder(value).matchEntireCell(true).matchCase(true).findNext();
+  return cell ? cell.getRow() : 0;
+}
+
+function plain_(value) {
+  // Make user-supplied values literal, including spreadsheet formula prefixes.
+  return "'" + String(value);
+}
+
+function saveEnquiry_({id, service, fields}) {
+  if (!/^[0-9a-f-]{36}$/i.test(id || '') || typeof service !== 'string' || !fields) return {ok: false};
+  const sheet = privateResources_().getSheetByName('Enquiries');
+  const reference = 'MLH-' + id.replace(/-/g, '').toUpperCase();
+  const previous = findRow_(sheet, 2, reference);
+  if (previous) return {ok: true, reference, emailSent: sheet.getRange(previous, 9).getValue() === 'Sent'};
+  sheet.appendRow([new Date(), reference, plain_(service), plain_(fields['Full name']),
+    plain_(fields.Email), plain_(fields.Phone), plain_(JSON.stringify(fields)), 'New', 'Pending']);
+  const row = sheet.getLastRow();
+  SpreadsheetApp.flush();
+  return {ok: true, reference, emailSent: notifyOwner_(sheet, row)};
+}
+
+function notifyOwner_(sheet, row) {
+  const recipient = property_('ENQUIRY_RECIPIENT');
+  try {
+    if (!recipient || MailApp.getRemainingDailyQuota() < 1) return false;
+    const [, reference, service, , email] = sheet.getRange(row, 1, 1, 9).getDisplayValues()[0];
+    MailApp.sendEmail({
+      to: recipient, replyTo: email,
+      subject: 'New Maha Laxmi Holidays enquiry ' + reference,
+      body: 'Service: ' + service + '\nReference: ' + reference
+        + '\nOpen the private Enquiries sheet to review the customer request. Use Reply to contact the customer.'
+    });
+    sheet.getRange(row, 9).setValue('Sent');
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function retryPendingEnquiryEmails() {
+  locked_(() => {
+    const sheet = privateResources_().getSheetByName('Enquiries');
+    const last = sheet.getLastRow();
+    if (last < 2) return;
+    const rows = sheet.getRange(2, 9, last - 1, 1)
+      .createTextFinder('Pending').matchEntireCell(true).findAll();
+    for (const cell of rows.slice(0, 25)) if (!notifyOwner_(sheet, cell.getRow())) break;
+  });
+}
+
+function createForexInvitation(enquiryReference, hours) {
+  return locked_(() => {
+    if (property_('FOREX_UPLOAD_ENABLED') !== 'true' || !Number.isInteger(hours)
+        || hours < 1 || hours > 24 || !/^MLH-[0-9A-F]{32}$/.test(enquiryReference)) {
+      throw new Error('A valid Forex enquiry and an expiry from 1 to 24 hours are required.');
+    }
+    requirePrivateRootItem_(DriveApp.getFolderById(property_('FOREX_FOLDER_ID')));
+    const workbook = privateResources_();
+    const enquiries = workbook.getSheetByName('Enquiries');
+    const row = findRow_(enquiries, 2, enquiryReference);
+    if (!row || enquiries.getRange(row, 3).getDisplayValue() !== 'forex') throw new Error('Forex enquiry required');
+    const token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').toLowerCase();
+    const reference = 'FX-' + hash_(token).slice(0, 16).toUpperCase();
+    workbook.getSheetByName('Forex Invitations').appendRow([
+      hash_(token), reference, enquiryReference, new Date(Date.now() + hours * 3600000), '', ''
+    ]);
+    return 'https://mahalaxmiholidays.com/forex-upload.html#' + token;
+  });
+}
+
+function storeDocument_({invite, mime, data}) {
+  if (property_('FOREX_UPLOAD_ENABLED') !== 'true') return {ok: false};
+  const extensions = {'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png'};
+  if (!/^[0-9a-f]{64}$/.test(invite || '') || !Object.prototype.hasOwnProperty.call(extensions, mime)
+      || typeof data !== 'string' || data.length > 4194304) return {ok: false};
+  const sheet = privateResources_().getSheetByName('Forex Invitations');
+  const row = findRow_(sheet, 1, hash_(invite));
+  if (!row) return {ok: false, invalid: true};
+  const [, reference, , expires, savedHash, fileId] = sheet.getRange(row, 1, 1, 6).getValues()[0];
+  if (!(expires instanceof Date) || expires.getTime() <= Date.now()) return {ok: false, invalid: true};
+
+  const folder = DriveApp.getFolderById(property_('FOREX_FOLDER_ID'));
+  requirePrivateRootItem_(folder);
+  const bytes = Utilities.base64Decode(data);
+  const digest = hash_(bytes);
+  if (savedHash && savedHash !== digest) return {ok: false, invalid: true};
+  if (fileId) {
+    const file = DriveApp.getFileById(fileId);
+    requirePrivateDocument_(file);
+    return {ok: true, reference};
+  }
+
+  // Persist the digest before writing. A retry can recover a private file after
+  // an interrupted batch, and the invitation cannot be reused with another file.
+  sheet.getRange(row, 5).setValue(digest);
+  SpreadsheetApp.flush();
+  const filename = reference + extensions[mime];
+  const previous = folder.getFilesByName(filename);
+  const file = previous.hasNext() ? previous.next() : folder.createFile(Utilities.newBlob(bytes, mime, filename));
+  requirePrivateDocument_(file);
+  sheet.getRange(row, 6).setValue(file.getId());
+  return {ok: true, reference};
+}
+
+function requirePrivateDocument_(file) {
+  const owner = file.getOwner();
+  if (!owner || owner.getEmail() !== Session.getEffectiveUser().getEmail()
+      || file.getSharingAccess() !== DriveApp.Access.PRIVATE
+      || hasOtherAccess_(file, owner) || file.isTrashed()) {
+    throw new Error('Private owner-only file required');
+  }
+}
+
+function createPayuInvoice(invoice, name, email, phone, amountPaise, hours) {
+  return locked_(() => {
+    if (property_('PAYU_ENABLED') !== 'true' || !['test', 'live'].includes(property_('PAYU_MODE'))
+        || !/^[A-Za-z0-9-]{3,40}$/.test(invoice)
+        || !String(name).trim() || String(name).length > 100 || /[|\r\n]/.test(name)
+        || !/^[^\s@|]+@[^\s@|]+\.[^\s@|]+$/.test(email) || !/^\+?[0-9]{7,15}$/.test(phone)
+        || !Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise >= 1e12
+        || !Number.isInteger(hours) || hours < 1 || hours > 168) throw new Error('Invalid invoice details');
+    const sheet = privateResources_().getSheetByName('PayU Invoices');
+    if (findRow_(sheet, 3, invoice)) throw new Error('Invoice already exists. Reconcile it before taking another payment.');
+    const token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').toLowerCase();
+    const transaction = 'MLH' + hash_(token).slice(0, 20).toUpperCase();
+    sheet.appendRow([hash_(token), transaction, plain_(invoice), amountPaise, plain_(name),
+      plain_(email), plain_(phone), new Date(Date.now() + hours * 3600000), 'Pending', '', '', property_('PAYU_MODE')]);
+    return 'https://mahalaxmiholidays.com/pay-online.html#' + token;
+  });
+}
+
+function paymentRecord_({operation, token, transaction, amount, providerReference, mode}) {
+  if (property_('PAYU_ENABLED') !== 'true' || mode !== property_('PAYU_MODE')) return {ok: false};
+  const sheet = privateResources_().getSheetByName('PayU Invoices');
+  const byToken = operation === 'payment-order';
+  if (byToken ? !/^[a-f0-9]{64}$/.test(token || '') : !/^MLH[A-F0-9]{20}$/.test(transaction || '')) {
+    return {ok: false};
+  }
+  const row = findRow_(sheet, byToken ? 1 : 2, byToken ? hash_(token) : transaction);
+  if (!row) return {ok: false};
+  const record = sheet.getRange(row, 1, 1, 12);
+  if (record.getCell(1, 12).getDisplayValue() !== mode) return {ok: false};
+  const [, id, invoice, expected, name, email, phone, expiry, status] = record.getValues()[0];
+  if (byToken) {
+    if (status !== 'Pending' || !(expiry instanceof Date) || expiry.getTime() <= Date.now()) return {ok: false};
+    return {ok: true, order: {transaction: id, amount: expected, product: 'Maha Laxmi Holidays invoice ' + invoice,
+      name, email, phone: record.getDisplayValues()[0][6]}};
+  }
+  if (operation === 'payment-expected') return {ok: true, amount: expected};
+  if (amount !== expected || !/^\d{1,40}$/.test(providerReference || '')) return {ok: false};
+  if (status === 'Verified') return {ok: record.getDisplayValues()[0][9] === providerReference};
+  if (status !== 'Pending' || findRow_(sheet, 10, providerReference)) return {ok: false};
+  sheet.getRange(row, 9, 1, 3).setValues([['Verified', plain_(providerReference), new Date()]]);
+  return {ok: true};
+}
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('Maha Laxmi Holidays')
+    .addItem('Create Forex upload invitation', 'issueForexInvitation')
+    .addItem('Create PayU invoice link', 'issuePayuInvoice')
+    .addItem('Retry enquiry notifications', 'retryPendingEnquiryEmails')
+    .addToUi();
+}
+
+function ask_(ui, label) {
+  const reply = ui.prompt(label, ui.ButtonSet.OK_CANCEL);
+  return reply.getSelectedButton() === ui.Button.OK ? reply.getResponseText().trim() : null;
+}
+
+function issueForexInvitation() {
+  const ui = SpreadsheetApp.getUi();
+  const reference = ask_(ui, 'Forex enquiry reference');
+  if (reference === null) return;
+  try {
+    ui.alert('Copy this private link and send it only to the customer. It expires in 24 hours.',
+      createForexInvitation(reference, 24), ui.ButtonSet.OK);
+  } catch (_) {
+    ui.alert('Unable to create this invitation. Check the Forex enquiry and private storage configuration.');
+  }
+}
+
+function issuePayuInvoice() {
+  const ui = SpreadsheetApp.getUi();
+  const input = [];
+  for (const label of ['Unique invoice reference', 'Customer first name', 'Customer email',
+    'Customer phone (digits and optional +)', 'Agreed INR amount, e.g. 3500.00']) {
+    const value = ask_(ui, label);
+    if (value === null) return;
+    input.push(value);
+  }
+  const [invoice, name, email, phone, rupees] = input;
+  if (!/^\d{1,10}(?:\.\d{1,2})?$/.test(rupees)) {
+    ui.alert('Enter a valid amount in INR with up to two decimal places.');
+    return;
+  }
+  const [whole, cents = ''] = rupees.split('.');
+  try {
+    const link = createPayuInvoice(invoice, name, email, phone,
+      Number(whole) * 100 + Number(cents.padEnd(2, '0')), 72);
+    ui.alert('Copy this private invoice link. It expires in 72 hours.', link, ui.ButtonSet.OK);
+  } catch (_) {
+    ui.alert('Unable to create this invoice link. Check the PayU configuration and invoice details.');
+  }
 }
