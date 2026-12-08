@@ -23,6 +23,21 @@ if(mode==="b2b")fields=input("Agency or business name")+input("Business city")+c
 if(mode==="group"||mode==="honeymoon")fields=input("Preferred destination")+date("Departure date")+count("Nights")+count("Travellers")+input("Total budget in INR","number",'min="0"');
 if(mode==="contact"){fields=input("Subject");configureContact();} function configureContact(){document.querySelector("main > p").textContent="How can we help? Send a message to our travel team.";const notes=document.querySelector("textarea[name=Notes]");notes.required=true;notes.name="Message";notes.closest("label").firstChild.textContent="Your message";document.querySelector("input[name=Phone]").closest("label").firstChild.textContent="Contact number";} document.getElementById("fields").innerHTML=fields;
 const f=document.getElementById("f");
+if(mode==="holiday"){
+  const requestedPackage=new URLSearchParams(location.search).get("package");
+  const packageName=requestedPackage?.replace(/[\x00-\x1f\x7f]/g,"").trim().slice(0,120);
+  if(packageName){
+    const label=document.createElement("label");
+    label.textContent="Selected package";
+    const selected=document.createElement("input");
+    selected.name="Package";
+    selected.value=packageName;
+    selected.readOnly=true;
+    label.append(selected);
+    document.getElementById("fields").prepend(label);
+    f.elements["Preferred destinations"].value=packageName;
+  }
+}
 if(mode==="airport"){
 const region=document.getElementById("region"),c=document.getElementById("country"),countryField=c.querySelector("select,input"),search=f.elements["Airport name / IATA code"],city=f.elements["Airport city"],status=document.getElementById("airportStatus");
 search.removeAttribute("list");search.placeholder="Search city, airport name or code";const results=document.createElement("div");results.setAttribute("aria-label","Airport suggestions");status.after(results);
