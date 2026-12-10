@@ -35,3 +35,13 @@ The existing production Worker initially serves static assets. It cannot accept 
 Set the production Deploy command to `node setup/deploy-live.mjs` for this release. The command checks the required values before uploading and uses Wrangler's `--secrets-file` option to add them to the same Worker deployment as the code. Its temporary file stays outside the public assets directory. The command loads no payment credentials and does not switch on the Forex document endpoint. Enable and test these separately after the enquiries release is healthy.
 
 Check the build and domain, submit a synthetic enquiry using the live form, and verify the reference, private spreadsheet row and email. If the enquiry check fails, roll back to the last healthy production Worker version in Cloudflare.
+
+## Private website enquiry dashboard
+
+In staging, configure a single Cloudflare Access self-hosted application to cover the dashboard and API paths on the staging hostname. Allow only the verified owner email. Use the application audience for both paths, and check with an unauthenticated browser that Access blocks both before enabling the Worker configuration.
+
+Set `CRM_ADMIN_ENABLED=true`, `CRM_ADMIN_ORIGIN` to the exact HTTPS staging origin, `CRM_ACCESS_ISSUER` to the HTTPS team hostname with no trailing slash, `CRM_ACCESS_AUD` to the application audience, and `CRM_ADMIN_EMAIL` to the owner email. The Worker also validates the signed Access assertion and independently checks the owner email. Use the staging D1 binding and synthetic data for the first signed-in verification.
+
+Verify owner sign-in and the same sample record on both routes. Verify signed-out requests and a different identity cannot read either route. Keep production disabled until those checks pass and the owner approves the production Access policy. Use a separate application audience and the exact production origin for production. Disable the Worker feature immediately if access or data handling fails.
+
+On staging, use a synthetic enquiry to test the owner edit form and the same-origin `PATCH /api/admin/enquiries` endpoint. The JSON payload takes `id`, `status`, `followUpDate` (ISO calendar date or null), and the last-read `expectedStatus` and `expectedFollowUp`. Try saving from two open tabs to verify stale data is rejected and test clearing the date. Confirm that a request without a valid owner assertion or with a foreign origin cannot update the row. These edits change the existing status and follow-up fields only and do not send email.

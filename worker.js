@@ -1,11 +1,12 @@
 import {bridgeReady, enquiryDeliveryReady, json, OperationsUnavailable, sameSite, submitEnquiry, uploadDocument} from './setup/worker-enquiries.js';
 
 import {startPayment, receivePayment} from './setup/worker-payu.js';
+import {handleAdmin} from './setup/worker-admin.js';
 
 export default {
   async fetch(request, env) {
     const {pathname} = new URL(request.url);
-    if (/^\/admin(?:\/|$)/i.test(pathname)) return json(404, {error: 'Not available'});
+    if (/^\/(?:api\/)?admin(?:\/|$)/i.test(pathname)) return handleAdmin(request, env);
     if (!pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
 
     try {
