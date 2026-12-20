@@ -152,6 +152,18 @@ export async function submitEnquiry(request, env) {
       || !/^\+?[0-9 ().-]{7,24}$/.test(phone) || phone.replace(/\D/g, '').length < 7) {
     return json(400, {error: 'Enter a valid name, email and phone number.'});
   }
+  if (fields.Program === 'Earn With Us') {
+    if (!['Washim', 'Yavatmal', 'Amravati', 'Other'].includes(fields.District || '')) {
+      return json(400, {error: 'Choose a district.'});
+    }
+    if (data.service === 'b2b' && (fields['Application type'] !== 'Partner registration' || !fields['Business name'] || !fields['Partner category'] || !fields['Promotion channel'] || fields['Terms acknowledged'] !== 'Yes')) {
+      return json(400, {error: 'Complete partner registration and acknowledge the terms.'});
+    }
+    if (data.service === 'referral' && (!/^MLH-[0-9A-F]{32}$/.test(fields['Referral code'] || '') || !/^(?:[1-9]|[1-4]\d|50)$/.test(fields.Travellers || '') || !fields.Tour)) {
+      return json(400, {error: 'Check referral code, tour and traveller count.'});
+    }
+    if (!['b2b', 'referral'].includes(data.service)) return json(400, {error: 'Invalid referral program service.'});
+  }
   if (data.service === 'contact' && (!fields.Subject || !fields.Message ||
       entries.some(([key]) => !['Full name', 'Email', 'Phone', 'Subject', 'Message'].includes(key)))) {
     return json(400, {error: 'Enter a subject and message.'});
@@ -164,6 +176,15 @@ export async function submitEnquiry(request, env) {
   }
   if (!await checkCaptcha(request, env, data.token, 'enquiry')) {
     return json(400, {error: 'Complete the security check again.'});
+  }
+  if (fields.Program === 'Earn With Us' && data.service === 'referral' && useCloudflareEmail(env) && env.ENQUIRY_DB) {
+    const partner = await env.ENQUIRY_DB.prepare('SELECT details FROM enquiries WHERE id = ? AND service = ?')
+      .bind(fields['Referral code'], 'b2b').first();
+    let registration;
+    try { registration = partner && JSON.parse(partner.details); } catch (_) { registration = null; }
+    if (!registration || registration.Program !== 'Earn With Us' || registration['Application type'] !== 'Partner registration') {
+      return json(400, {error: 'Referral code was not found. Check it with your partner.'});
+    }
   }
   if (useCloudflareEmail(env)) {
     const reference = 'MLH-' + data.id.replaceAll('-', '').toUpperCase();
